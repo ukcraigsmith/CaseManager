@@ -60,7 +60,9 @@ create index on documents (case_id);
 create table tasks (
   id uuid primary key default gen_random_uuid(), case_id uuid not null references cases(id),
   key text not null, label text not null, assignee uuid references users(id), due date,
-  data jsonb not null default '{}', done_by uuid references users(id), done_at timestamptz, created_at timestamptz not null default now()
+  data jsonb not null default '{}', done_by uuid references users(id), done_at timestamptz, created_at timestamptz not null default now(),
+  ask text, -- what volunteers read before one of them takes it; written so it doesn't identify the household
+  ends_access boolean not null default false -- the person doing it can open the case only until it is done
 );
 create index on tasks (case_id); create index on tasks (assignee);
 create table records (
@@ -103,6 +105,25 @@ create table status_events (
   id bigint generated always as identity primary key, workspace_id uuid not null references workspaces(id), case_id uuid not null references cases(id),
   external_id text not null, status text not null, created_at timestamptz not null default now(), acknowledged_at timestamptz
 );
+-- Volunteering. Kept apart from cases: the only link is a task a volunteer takes.
+create table volunteers (
+  id uuid primary key references users(id), workspace_id uuid not null references workspaces(id), phone text, skills text, availability text[] not null default '{}', emergency text,
+  cleared_until date -- a coordinator has checked this person for household visits, and until when
+);
+create table shifts (
+  id uuid primary key default gen_random_uuid(), workspace_id uuid not null references workspaces(id), title text not null, about text, place text, on_date date not null,
+  starts text not null check (starts ~ '^[0-2][0-9]:[0-5][0-9]$'), ends text not null check (ends ~ '^[0-2][0-9]:[0-5][0-9]$' and ends > starts), spots int not null check (spots > 0), cancelled boolean not null default false, created_at timestamptz not null default now()
+);
+create index on shifts (workspace_id, on_date);
+create table signups (
+  id uuid primary key default gen_random_uuid(), workspace_id uuid not null references workspaces(id), shift_id uuid not null references shifts(id), user_id uuid not null references users(id),
+  outcome text check (outcome in ('came','missed')), created_at timestamptz not null default now(), unique (shift_id, user_id)
+);
+create table volunteer_hours (
+  id uuid primary key default gen_random_uuid(), workspace_id uuid not null references workspaces(id), user_id uuid not null references users(id), on_date date not null, hours numeric(4,2) not null check (hours > 0 and hours <= 24), what text not null,
+  signup_id uuid unique references signups(id), task_id uuid references tasks(id), status text not null default 'waiting' check (status in ('waiting','confirmed','declined')), decided_by uuid references users(id), created_at timestamptz not null default now()
+);
+create index on volunteer_hours (workspace_id, on_date);
 create table audit_log (
   id bigint generated always as identity primary key, at timestamptz not null default now(), workspace_id uuid, actor text not null, actor_role text,
   tbl text not null, row_id text not null, case_id uuid, shared boolean not null default false, action text not null, before jsonb, after jsonb
@@ -120,7 +141,13 @@ create function me_writes() returns boolean language sql stable as $$ select coa
 create function me_people() returns boolean language sql stable as $$ select coalesce(current_setting('app.people', true),'') = 'yes' $$;
 create function me_wide() returns boolean language sql stable as $$ select me_scope() in ('all','system') $$;
 create function me_staff() returns boolean language sql stable as $$ select me_scope() in ('all','system','org') $$;
-create function assigned_to_me(c uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$ select exists (select 1 from tasks where case_id=c and assignee=me_id()) $$;
+create function me_vol() returns text language sql stable as $$ select coalesce(current_setting('app.volunteering', true),'') $$; -- volunteer, coordinator or nothing
+create function assigned_to_me(c uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from tasks t join cases k on k.id=t.case_id where t.case_id=c and t.assignee=me_id() and (not t.ends_access or (t.done_at is null and k.stage_kind in ('open','waiting')))) $$;
+create function is_volunteer_role(r text) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (select 1 from workspaces w, jsonb_array_elements(w.roles) x where w.id=me_ws() and x->>'key'=r and x->>'volunteering'='volunteer' and x->>'scope'='assigned' and not coalesce((x->>'admin')::boolean,false)) $$;
+-- Staff can ask whether someone may visit households without seeing the rest of their profile.
+create function cleared(u uuid, d date) returns boolean language sql stable security definer set search_path = public, pg_temp as $$ select exists (select 1 from volunteers where id=u and workspace_id=me_ws() and cleared_until>=d) $$;
 
 -- Lookups needed before we know who is asking.
 create function auth_session(h text) returns table(id uuid, email text, name text, role text, org_id uuid, org_name text, workspace_id uuid, workspace_name text, roles jsonb)
@@ -153,15 +180,19 @@ declare o jsonb; n jsonb; r jsonb; cid uuid; begin
     coalesce(me_ws(), (r->>'workspace_id')::uuid), coalesce(nullif(current_setting('app.actor',true),''),'setup'), me_scope(), tg_table_name,
     coalesce(r->>'id', concat_ws(':', r->>'case_id', r->>'section', r->>'case_type_id', r->>'version')), cid, lower(tg_op), o, n);
   return null; end $$;
+create function guard_clearance() returns trigger language plpgsql as $$ begin
+  if current_user = 'cm_api' and me_vol() <> 'coordinator' and new.cleared_until is distinct from (case when tg_op='UPDATE' then old.cleared_until end) then raise exception 'Only a coordinator can clear a volunteer' using errcode = '42501'; end if;
+  return new; end $$;
+create trigger guard before insert or update on volunteers for each row execute function guard_clearance();
 create function refuse() returns trigger language plpgsql as $$ begin raise exception '% is append-only', tg_table_name; end $$;
 do $$ declare t text; begin
-  foreach t in array array['workspaces','orgs','users','api_keys','case_types','cases','case_sections','documents','tasks','records','items','ledger','actions','notes','intake'] loop
+  foreach t in array array['workspaces','orgs','users','api_keys','case_types','cases','case_sections','documents','tasks','records','items','ledger','actions','notes','intake','volunteers','shifts','signups','volunteer_hours'] loop
     execute format('create trigger audit_%1$s after insert or update or delete on %1$s for each row execute function audit()', t);
   end loop;
   foreach t in array array['ledger','actions','audit_log','notes','case_type_versions'] loop
     execute format('create trigger keep_%1$s before update or delete on %1$s for each row execute function refuse()', t);
   end loop;
-  foreach t in array array['workspaces','orgs','users','sessions','api_keys','case_types','case_type_versions','cases','case_sections','documents','tasks','records','items','ledger','actions','notes','apply_links','intake','status_events','audit_log'] loop
+  foreach t in array array['workspaces','orgs','users','sessions','api_keys','case_types','case_type_versions','cases','case_sections','documents','tasks','records','items','ledger','actions','notes','apply_links','intake','status_events','audit_log','volunteers','shifts','signups','volunteer_hours'] loop
     execute format('alter table %I enable row level security', t);
   end loop;
 end $$;
@@ -172,6 +203,7 @@ grant select on workspaces,orgs,users,case_types,case_type_versions,cases,case_s
 grant select (id,workspace_id,name,active,created_at) on api_keys to cm_api;
 grant insert on workspaces,orgs,users,api_keys,case_types,case_type_versions,cases,case_sections,documents,tasks,records,items,ledger,actions,notes,apply_links,intake,status_events to cm_api;
 grant update on orgs,users,cases,case_sections,documents,tasks,records,items,intake,status_events to cm_api;
+grant select,insert,update on volunteers,shifts,signups,volunteer_hours to cm_api; grant delete on signups,volunteer_hours to cm_api;
 grant update (name,roles,active) on workspaces to cm_api; grant update (active) on api_keys to cm_api;
 grant update (draft,draft_rev,published,version,active) on case_types to cm_api;
 
@@ -182,9 +214,9 @@ create policy u on workspaces for update using ((id = me_ws() and me_admin()) or
 create policy r on orgs for select using (workspace_id = me_ws());
 create policy w on orgs for insert with check (workspace_id = me_ws() and me_admin());
 create policy u on orgs for update using (workspace_id = me_ws() and me_admin());
-create policy r on users for select using (workspace_id = me_ws() and (me_wide() or id = me_id() or (me_scope()='org' and org_id = me_org())));
-create policy w on users for insert with check ((workspace_id = me_ws() and (me_admin() or (me_people() and org_id = me_org()))) or (me_scope()='operator' and workspace_id is not null and org_id is null));
-create policy u on users for update using (workspace_id = me_ws() and (me_admin() or (me_people() and org_id = me_org())));
+create policy r on users for select using (workspace_id = me_ws() and (me_wide() or id = me_id() or (me_scope()='org' and org_id = me_org()) or (me_vol()='coordinator' and is_volunteer_role(role))));
+create policy w on users for insert with check ((workspace_id = me_ws() and (me_admin() or (me_people() and org_id = me_org()) or (me_vol()='coordinator' and org_id is null and is_volunteer_role(role)))) or (me_scope()='operator' and workspace_id is not null and org_id is null));
+create policy u on users for update using (workspace_id = me_ws() and (me_admin() or (me_people() and org_id = me_org()) or (me_vol()='coordinator' and org_id is null and is_volunteer_role(role))));
 create policy r on api_keys for select using (workspace_id = me_ws() and me_admin());
 create policy w on api_keys for insert with check (workspace_id = me_ws() and me_admin());
 create policy u on api_keys for update using (workspace_id = me_ws() and me_admin());
@@ -207,6 +239,7 @@ do $$ declare t text; see text; begin
   execute format('create policy p on documents using (%s) with check (me_writes() and %s)', see, see);
   foreach t in array array['tasks','items'] loop
     see := 'me_scope()<>''applicant'' and exists (select 1 from cases c where c.id=case_id)';
+    if t='tasks' then see := see || ' and (me_scope()<>''assigned'' or not ends_access or assignee=me_id())'; end if;
     execute format('create policy p on %I using (%s) with check (me_writes() and %s)', t, see, see);
   end loop;
   see := 'me_staff() and exists (select 1 from cases c where c.id=case_id)';
@@ -224,3 +257,18 @@ create policy r on status_events for select using (workspace_id = me_ws() and me
 create policy w on status_events for insert with check (me_writes() and workspace_id = me_ws() and exists (select 1 from cases c where c.id=case_id));
 create policy u on status_events for update using (workspace_id = me_ws() and me_scope()='system');
 create policy r on audit_log for select using (workspace_id = me_ws() and (me_wide() or (me_scope()='org' and case_id is not null and exists (select 1 from cases c where c.id=case_id))));
+-- Volunteers see the shifts and their own rows. Coordinators see everyone's. Neither sees a case through this.
+create policy r on volunteers for select using (workspace_id = me_ws() and ((id = me_id() and me_vol()='volunteer') or me_vol()='coordinator'));
+create policy w on volunteers for insert with check (workspace_id = me_ws() and me_writes() and ((id = me_id() and me_vol()='volunteer') or me_vol()='coordinator'));
+create policy u on volunteers for update using (workspace_id = me_ws() and me_writes() and ((id = me_id() and me_vol()='volunteer') or me_vol()='coordinator'));
+create policy r on shifts for select using (workspace_id = me_ws() and me_vol()<>'');
+create policy w on shifts for insert with check (workspace_id = me_ws() and me_vol()='coordinator');
+create policy u on shifts for update using (workspace_id = me_ws() and (me_vol()='coordinator' or (me_vol()='volunteer' and me_scope()='system')));
+create policy r on signups for select using (workspace_id = me_ws() and (me_vol()='coordinator' or (me_vol()='volunteer' and (user_id = me_id() or me_scope()='system'))));
+create policy w on signups for insert with check (workspace_id = me_ws() and (me_vol()='coordinator' or (me_vol()='volunteer' and user_id = me_id())) and outcome is null);
+create policy u on signups for update using (workspace_id = me_ws() and me_vol()='coordinator');
+create policy d on signups for delete using (workspace_id = me_ws() and outcome is null and (me_vol()='coordinator' or (me_vol()='volunteer' and user_id = me_id())));
+create policy r on volunteer_hours for select using (workspace_id = me_ws() and (me_vol()='coordinator' or (me_vol()='volunteer' and user_id = me_id())));
+create policy w on volunteer_hours for insert with check (workspace_id = me_ws() and (me_vol()='coordinator' or (me_vol()='volunteer' and user_id = me_id() and status='waiting' and decided_by is null and signup_id is null)));
+create policy u on volunteer_hours for update using (workspace_id = me_ws() and me_vol()='coordinator');
+create policy d on volunteer_hours for delete using (workspace_id = me_ws() and me_vol()='volunteer' and user_id = me_id() and status='waiting');

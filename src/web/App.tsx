@@ -8,10 +8,11 @@ import { CasePage } from "./CasePage";
 import { NewCase, TypeCases, Work } from "./Cases";
 import { Funding, Overview, Reports } from "./Money";
 import { Library, Setup } from "./Setup";
+import { Hours, Mine, Shifts, Team } from "./Volunteering";
 import { Loading, MeContext, useAct, useLoad, type Me } from "./ui";
 
 const useHash = () => { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []); return h; };
-const start = (me: Me) => me.scope === "operator" ? "workspaces" : me.scope === "all" && (me.admin || me.readOnly) ? (me.types.find((t) => t.config) ? `overview/${me.types.find((t) => t.config)!.id}` : "types") : "work";
+const start = (me: Me) => me.scope === "operator" ? "workspaces" : me.scope === "all" && (me.admin || me.readOnly) ? (me.types.find((t) => t.config) ? `overview/${me.types.find((t) => t.config)!.id}` : "types") : me.volunteering === "volunteer" ? "volunteer" : me.volunteering === "coordinator" && me.scope === "assigned" ? "shifts" : "work";
 
 export function App() {
   const hash = useHash(), token = hash.startsWith("apply-") ? hash.slice(6) : null;
@@ -28,13 +29,14 @@ export function App() {
   if (token) return <MeContext.Provider value={ctx}><Apply /></MeContext.Provider>;
   const [page, id, tab] = (hash || start(me)).split("/") as [string, string?, string?], live = me.types.filter((t) => t.config), staff = me.scope === "all" || me.scope === "org";
   const nav: [string, [string, string, boolean][]][] = me.scope === "operator" ? [["", [["workspaces", "Workspaces", page === "workspaces"]]]] : [
-    ["", me.readOnly ? [] : [["work", "My work", page === "work"]]],
+    ["", me.readOnly || (me.volunteering && me.scope === "assigned") ? [] : [["work", "My work", page === "work"]]],
+    ["Volunteering", me.volunteering === "volunteer" ? [["volunteer", "My volunteering", page === "volunteer" || page === "case"]] : me.volunteering === "coordinator" ? [["shifts", "Shifts", page === "shifts"], ["volunteers", "Volunteers", page === "volunteers"], ["hours", "Hours", page === "hours"]] : []],
     ...(staff ? [["Cases", live.map((t) => [`${me.scope === "all" && (me.admin || me.readOnly) ? "overview" : "cases"}/${t.id}`, t.config!.name, id === t.id && ["overview", "cases", "funding", "reports", "new"].includes(page)] as [string, string, boolean])] as [string, [string, string, boolean][]]] : []),
     ["Set up", [...(me.admin ? [["types", "Kinds of case", ["types", "setup"].includes(page)]] : []), ...(me.admin || me.managesPeople ? [["people", "People", page === "people"]] : []), ...(me.admin ? [["roles", "Roles", page === "roles"], ["organizations", "Partner organizations", page === "organizations"], ["partners", "Connected systems", page === "partners"]] : [])] as [string, string, boolean][]],
   ];
   const known = id ? me.types.some((t) => t.id === id && (t.config || page === "setup")) : false;
   const view = me.scope === "operator" ? <Workspaces /> : page === "case" && id ? <CasePage key={id} id={id} /> : staff && known && page === "cases" ? <TypeCases key={id} id={id!} /> : staff && known && page === "overview" ? <Overview key={id} id={id!} /> : staff && known && page === "funding" ? <Funding key={id} id={id!} /> : staff && known && page === "reports" ? <Reports key={id} id={id!} /> : staff && known && page === "new" ? <NewCase key={id} id={id!} />
-    : me.admin && page === "types" ? <Library /> : me.admin && known && page === "setup" ? <Setup key={id} id={id!} tab={tab ?? "basics"} /> : (me.admin || me.managesPeople) && page === "people" ? <People /> : me.admin && page === "roles" ? <Roles /> : me.admin && page === "organizations" ? <Organizations /> : me.admin && page === "partners" ? <Partners /> : <Work />;
+    : me.admin && page === "types" ? <Library /> : me.admin && known && page === "setup" ? <Setup key={id} id={id!} tab={tab ?? "basics"} /> : (me.admin || me.managesPeople) && page === "people" ? <People /> : me.admin && page === "roles" ? <Roles /> : me.admin && page === "organizations" ? <Organizations /> : me.admin && page === "partners" ? <Partners /> : me.volunteering === "coordinator" && page === "shifts" ? <Shifts /> : me.volunteering === "coordinator" && page === "volunteers" ? <Team /> : me.volunteering === "coordinator" && page === "hours" ? <Hours /> : me.volunteering === "volunteer" ? <Mine /> : me.volunteering && me.scope === "assigned" ? <Shifts /> : <Work />;
   return <MeContext.Provider value={ctx}>
     <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")!.focus(); }}>Skip to content</a>
     <div className="shell">

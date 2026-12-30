@@ -71,7 +71,7 @@ export async function seedCases(app: AppLike, owner: Q, clock: { set(day: string
   const typesOf = async (who: Call) => (await who("GET", "/me")).types as { id: string; config: CaseConfig }[];
   const act = (who: Call, id: string, action: string, answers: object = {}, exception?: string) => who("POST", `/cases/${id}/act/${action}`, { answers, exception });
   const doTask = async (staff: Call, worker: Call, id: string, key: string, assignee: string, answers: object, items: object[] = []) => {
-    const people = (await staff("GET", `/cases/${id}`)).people as any[]; await staff("POST", `/cases/${id}/tasks`, { key, assignee: people.find((p) => p.role === assignee).id });
+    const people = (await staff("GET", `/cases/${id}`)).people as any[]; await staff("POST", `/cases/${id}/tasks`, { key, assignee: people.find((p) => p.role === assignee && (p.role !== "volunteer" || p.cleared)).id });
     if (answers) { const t = ((await staff("GET", `/cases/${id}`)).tasks as any[]).find((t) => t.key === key && !t.done_at); await worker("POST", `/tasks/${t.id}/complete`, { answers, items }); }
   };
   const docs = async (staff: Call, id: string, kinds: string[], accept = true) => { for (const k of kinds) { const d = await staff("POST", `/cases/${id}/documents`, upload(k)); if (accept) await staff("POST", `/documents/${d.id}/review`, { accept: true }); } };
@@ -138,15 +138,24 @@ export async function seedCases(app: AppLike, owner: Q, clock: { set(day: string
   }
 
   // A small church outreach team.
-  const ben = as("ben@gracestreet.example"), lily = as("lily@gracestreet.example"), outreach = (await typesOf(ben))[0]!.id;
+  const ben = as("ben@gracestreet.example"), lily = as("lily@gracestreet.example"), omar = as("omar@gracestreet.example"), nora = as("nora@gracestreet.example"), outreach = (await typesOf(ben))[0]!.id;
+  const team = async () => (await nora("GET", "/volunteering/team")) as { id: string; name: string }[], lilyId = (await team()).find((v) => v.name.startsWith("Lily"))!.id;
+  clock.set(back(20)); await nora("PUT", `/volunteering/team/${lilyId}/clearance`, { until: back(-345) });
+  await lily("PUT", "/volunteering/profile", { phone: "555-0181", skills: "Has a van. Speaks Vietnamese.", availability: ["Weekday afternoons", "Weekends"], emergency: "Minh Tran, 555-0182" }); await omar("PUT", "/volunteering/profile", { phone: "555-0183", skills: "Cooking, homework help", availability: ["Weekday evenings"], emergency: null });
+  const pantry = { title: "Food pantry", about: "Sort donations, pack boxes and greet people.", place: "Church hall", starts: "09:00", ends: "12:00" }; await nora("POST", "/volunteering/shifts", { ...pantry, date: back(17), spots: 4, weeks: 6 });
+  await nora("POST", "/volunteering/shifts", { title: "Community supper", about: "Cook, serve and clean up.", place: "Church kitchen", date: back(-6), starts: "16:30", ends: "19:30", spots: 6 });
+  for (const s of (await nora("GET", "/volunteering/shifts")).shifts as any[]) { if (s.title === "Food pantry" && s.on_date <= back(-4)) await lily("POST", `/volunteering/shifts/${s.id}/join`); if (s.on_date === back(3) || s.title === "Community supper") await omar("POST", `/volunteering/shifts/${s.id}/join`); }
+  clock.set(end); for (const g of (await nora("GET", "/volunteering/hours")).check as any[]) if (g.on_date < back(5)) await nora("POST", `/volunteering/signups/${g.id}/outcome`, { came: true, hours: g.hours });
+  await omar("POST", "/volunteering/hours", { date: back(2), hours: 1.5, what: "Picked up donated bread" });
   const FAMILIES: [string, string, string[], number, number, string, number, [number, string, string, number][]][] = [
     ["Nadia", "Flores", ["Food", "Baby supplies"], 1, 3, "helping", 21, [[20, "Food", "Two bags of groceries", 80], [9, "Baby supplies", "Diapers and formula", 45]]], ["Earl", "Simmons", ["Visit or prayer", "Transport"], 1, 0, "helping", 12, [[11, "Transport", "Ride to the clinic", 20]]], ["Joy", "Okonkwo", ["Clothing"], 2, 2, "new", 1, []],
     ["Peter", "Lang", ["Rent or bills"], 2, 1, "well", 40, [[38, "Rent or bills", "Water bill", 95], [30, "Food", "Weekly box", 60]]], ["Maria", "Dale", ["Food"], 1, 1, "helping", 70, [[68, "Food", "Weekly box", 60], [40, "Food", "Weekly box", 60], [12, "Food", "Weekly box", 60]]],
   ];
   for (const [first_name, last_name, needs, adults, children, step, days, given] of FAMILIES) {
     clock.set(back(days)); const id: string = (await ben("POST", "/cases", { type: outreach, answers: { first_name, last_name, phone: `555-01${70 + days % 30}`, city: "Springfield", adults, children, needs, heard: "Member or friend" } })).id;
-    if (step !== "new") await act(ben, id, "welcome"); for (const [ago, kind, details, value] of given) await ben("POST", `/cases/${id}/records`, { kind: "given", answers: { date: back(ago), kind, details, value: value * 100, volunteer_hours: 1.5 } });
-    if (first_name === "Nadia") { const p = ((await ben("GET", `/cases/${id}`)).people as any[]).find((p) => p.role === "volunteer"); await ben("POST", `/cases/${id}/tasks`, { key: "visit", assignee: p.id, due: back(-3) }); await ben("POST", `/cases/${id}/records`, { kind: "referral", answers: { date: back(8), to: "County WIC office", status: "Contact made" } }); }
+    if (step !== "new") await act(ben, id, "welcome"); for (const [ago, kind, details, value] of given) await ben("POST", `/cases/${id}/records`, { kind: "given", answers: { date: back(ago), kind, details, value: value * 100 } });
+    if (first_name === "Nadia") { const p = ((await ben("GET", `/cases/${id}`)).people as any[]).find((p) => p.name === "Lily Tran"); await ben("POST", `/cases/${id}/tasks`, { key: "visit", assignee: p.id, due: back(-3) }); await ben("POST", `/cases/${id}/records`, { kind: "referral", answers: { date: back(8), to: "County WIC office", status: "Contact made" } }); }
+    if (first_name === "Maria") await ben("POST", `/cases/${id}/tasks`, { key: "visit", ask: "Bring a weekly food box to a family of two on the east side. Two bags, no stairs.", due: back(-4) });
     if (first_name === "Earl") await doTask(ben, lily, id, "visit", "volunteer", { date: back(10), outcome: "Delivered or visited", notes: "Glad to have company." }); if (step === "well") await act(ben, id, "well"); await age(id, step === "well" ? 5 : days, days);
   }
   clock.set(end);

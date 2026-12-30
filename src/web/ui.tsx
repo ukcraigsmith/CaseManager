@@ -4,7 +4,7 @@ import { stageOf } from "../domain/config";
 import { get } from "./api";
 
 export interface CaseType { id: string; version: number; active: boolean; changed: boolean; draftName?: string; config: CaseConfig | null }
-export interface Me { id: string; name: string; email: string; scope: "all" | "org" | "assigned" | "applicant" | "operator"; admin: boolean; readOnly: boolean; managesPeople: boolean; role: string; roleLabel: string; roles: Role[]; orgId: string | null; orgName: string | null; workspace?: string; caseId?: string; today: string; types: CaseType[] }
+export interface Me { id: string; name: string; email: string; scope: "all" | "org" | "assigned" | "applicant" | "operator"; admin: boolean; readOnly: boolean; managesPeople: boolean; volunteering: "" | "volunteer" | "coordinator"; role: string; roleLabel: string; roles: Role[]; orgId: string | null; orgName: string | null; workspace?: string; caseId?: string; today: string; types: CaseType[] }
 export const MeContext = createContext<{ me: Me; refresh: () => Promise<void> }>(null as any);
 export const useMe = () => useContext(MeContext).me;
 export const useRefresh = () => useContext(MeContext).refresh;
@@ -53,7 +53,7 @@ export function Button({ children, act, done, className = "btn quiet" }: { child
   const a = useAct(done);
   return <span className="inline"><button type="button" className={className} disabled={a.busy} onClick={() => a.run(act)}>{children}</button>{a.note}</span>;
 }
-interface FieldProps { label: string; name: string; hint?: string; type?: string; value?: string | number | null; required?: boolean; options?: (string | [string, string])[]; needed?: boolean; area?: boolean; wide?: boolean; min?: string | number; max?: string | number; inputMode?: "decimal" | "numeric" | "tel" | "email"; autoComplete?: string; onChange?: (v: string) => void }
+interface FieldProps { label: string; name: string; hint?: string; type?: string; value?: string | number | null; required?: boolean; options?: (string | [string, string])[]; needed?: boolean; area?: boolean; wide?: boolean; min?: string | number; max?: string | number; step?: number; inputMode?: "decimal" | "numeric" | "tel" | "email"; autoComplete?: string; onChange?: (v: string) => void }
 export function Field({ label, name, hint, type = "text", value, required, needed, options, area, wide, onChange, ...rest }: FieldProps) {
   const id = useId(), common = { id, name, required, defaultValue: value ?? "", "aria-describedby": hint ? id + "h" : undefined, onChange: (e: any) => onChange?.(e.target.value) };
   return <div className={"field" + (wide || area ? " wide" : "")}>

@@ -8,6 +8,8 @@ import { CaseConfig, Role, allFields, fieldOf, problems, stageOf, type Field } f
 import { clean, finished, missing, namesOf, offers, periodOf, requiredDocs, route, runChecks, target, uniqueKey, type OrgLoad, type Values } from "../domain/engine";
 import { holds, type Scope } from "../domain/expr";
 import { TEMPLATES } from "../templates";
+import { volunteering } from "./volunteering";
+import { csv, day, fail, opt, text } from "./common";
 
 export interface Deps {
   db: Db; vault: Vault; baseUrl: string;
@@ -16,14 +18,11 @@ export interface Deps {
   today?: () => string;
   oidc?: { start(): Promise<{ url: string; state: string }>; finish(url: URL, state: string): Promise<string> };
 }
-interface Me extends Ctx { name: string; email?: string; role: string; roleLabel?: string; orgName?: string | null; wsName?: string; roles: Role[] }
-type Env = { Variables: { me: Me } };
-type C = Context<Env>;
+export interface Me extends Ctx { name: string; email?: string; role: string; roleLabel?: string; orgName?: string | null; wsName?: string; roles: Role[] }
+export type Env = { Variables: { me: Me } };
+export type C = Context<Env>;
 
-const fail = (status: 400 | 401 | 403 | 404 | 409 | 422, message: string): never => { throw new HTTPException(status, { message }); };
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2027-01-31").refine((s) => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s), "That date doesn't exist");
-const text = (max = 200) => z.string().trim().min(1, "This is needed").max(max);
-const opt = (max = 200) => z.string().trim().max(max).nullish().transform((s) => s || null);
+
 const cents = z.number().int().positive("Enter an amount").max(1e12);
 const uuid = z.string().uuid();
 const Answers = z.record(z.string(), z.unknown());
@@ -33,12 +32,6 @@ const sniff = (b: Uint8Array) => {
   const at = (...x: number[]) => x.every((v, i) => b[i] === v);
   return at(0x25, 0x50, 0x44, 0x46) ? "application/pdf" : at(0x89, 0x50, 0x4e, 0x47) ? "image/png" : at(0xff, 0xd8, 0xff) ? "image/jpeg" : null;
 };
-const csvCell = (v: unknown) => {
-  let s = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
-  if (/^[=+\-@\t\r]/.test(s) && typeof v !== "number") s = "'" + s; // keep spreadsheets from running it as a formula
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-const csv = (rows: Row[], head = Object.keys(rows[0] ?? { no_rows: 1 })) => [head.map(csvCell).join(","), ...rows.map((r) => head.map((h) => csvCell(r[h])).join(","))].join("\r\n") + "\r\n";
 
 export function createApp(d: Deps) {
   const app = new Hono<Env>();
@@ -226,7 +219,7 @@ export function createApp(d: Deps) {
       else {
         const roles = z.array(Role).parse(u.roles), r = roles.find((r) => r.key === u.role);
         if (!r) return fail(403, "Your role no longer exists. Ask your administrator.");
-        c.set("me", { ...base, scope: r.scope, admin: r.admin, readOnly: r.readOnly, people: r.managesPeople, roleLabel: r.label, roles, ws: u.workspace_id, wsName: u.workspace_name, orgId: u.org_id, orgName: u.org_name });
+        c.set("me", { ...base, scope: r.scope, admin: r.admin, readOnly: r.readOnly, people: r.managesPeople, volunteering: !roles.some((x) => x.volunteering !== "none") ? "" : r.admin ? "coordinator" : r.volunteering === "none" ? "" : r.volunteering, roleLabel: r.label, roles, ws: u.workspace_id, wsName: u.workspace_name, orgId: u.org_id, orgName: u.org_name });
       }
     }
     await next();
@@ -239,7 +232,7 @@ export function createApp(d: Deps) {
   api.get("/me", (c) => run(c, async (q, me) => {
     const types = me.scope === "operator" ? [] : (await q(`select id, version, published, active, draft->>'name' draft_name, (draft is distinct from published) changed from case_types ${me.scope === "applicant" ? "where id=(select type_id from cases where id=$1)" : "where $1::uuid is null or true"} order by created_at`, [me.caseId ?? null]))
       .filter((t) => t.published || me.admin).map((t) => ({ id: t.id, version: t.version, active: t.active, changed: !!me.admin && t.changed, draftName: me.admin ? t.draft_name : undefined, config: t.published ? portalOnly(me, CaseConfig.parse(t.published)) : null }));
-    return c.json({ id: me.userId, name: me.name, email: me.email, scope: me.scope, admin: !!me.admin, readOnly: !!me.readOnly, managesPeople: !!me.people, role: me.role, roleLabel: me.roleLabel, roles: me.scope === "applicant" ? [] : me.roles, orgId: me.orgId, orgName: me.orgName, workspace: me.wsName, caseId: me.caseId, today: today(), types });
+    return c.json({ id: me.userId, name: me.name, email: me.email, scope: me.scope, admin: !!me.admin, readOnly: !!me.readOnly, managesPeople: !!me.people, volunteering: me.volunteering ?? "", role: me.role, roleLabel: me.roleLabel, roles: me.scope === "applicant" ? [] : me.roles, orgId: me.orgId, orgName: me.orgName, workspace: me.wsName, caseId: me.caseId, today: today(), types });
   }));
   /** Applicants get only the parts of the configuration their page needs. */
   const portalOnly = (me: Me, cfg: CaseConfig): CaseConfig => me.scope !== "applicant" ? cfg : { ...cfg, sections: cfg.sections.filter((s) => s.portal), documents: cfg.documents.filter((x) => x.portal), checks: [], tables: [], tasks: [], records: [], costs: null, routing: null, actions: cfg.actions.filter((a) => a.portal), createRoles: [], documentRoles: [] };
@@ -320,7 +313,7 @@ export function createApp(d: Deps) {
       out.actions = await q("select a.*, u.name user_name from actions a left join users u on u.id=a.by_user where case_id=$1 order by a.created_at desc", [cid]);
       out.notes = await q("select n.*, u.name by_name from notes n left join users u on u.id=n.author where case_id=$1 order by n.created_at desc", [cid]);
       out.ledger = await q("select l.id::text id, l.kind, l.amount, l.period, l.entry_date, l.memo, i.label from ledger l left join items i on i.id=l.item_id where l.case_id=$1 order by l.id", [cid]);
-      out.people = await q("select id,name,role,org_id from users where active and (org_id is null or org_id=$1) order by name", [k.org_id]);
+      out.people = await q("select id,name,role,org_id,cleared(id,$2) cleared from users where active and (org_id is null or org_id=$1) order by name", [k.org_id, today()]);
     }
     return c.json(out);
   }));
@@ -421,25 +414,31 @@ export function createApp(d: Deps) {
     await q("insert into items(case_id,code,label,category,estimate,proposed_by) values ($1,$2,$3,$4,$5,$6)", [cid, m.code, m.label, m.category, x.estimate, me.userId]);
   };
   api.post("/cases/:id/tasks", async (c) => {
-    const x = await body(c, z.object({ key: z.string(), assignee: uuid, due: day.nullish() })), cid = id(c);
+    const x = await body(c, z.object({ key: z.string(), assignee: uuid.nullish(), ask: opt(300), due: day.nullish() })), cid = id(c);
     return run(c, async (q, me) => {
       const { k, cfg } = await caseRow(q, cid), t = cfg.tasks.find((t) => t.key === x.key) ?? fail(422, "Choose a task"); need(staff(me) && roleIs(me, t.manageRoles));
       if (!t.stages.includes(k.stage)) fail(409, "This task doesn't belong to the current step");
-      if (!(await q("select 1 from users where id=$1 and active and role=any($2) and (org_id is null or org_id=$3)", [x.assignee, t.assignRoles, k.org_id])).length) fail(422, "Choose someone who can do this task for this organization");
+      if (x.assignee) {
+        const u = (await q("select role, cleared(id,$4) ok from users where id=$1 and active and role=any($2) and (org_id is null or org_id=$3)", [x.assignee, t.assignRoles, k.org_id, today()]))[0] ?? fail(422, "Choose someone who can do this task for this organization");
+        if (t.volunteers && !u.ok && me.roles.find((r) => r.key === u.role)?.volunteering === "volunteer") fail(422, "This volunteer isn't cleared for household visits yet. A coordinator can clear them.");
+      } else { if (!t.volunteers) fail(422, "Choose who does this"); if (!x.ask) fail(422, "Say what volunteers should know before one of them takes it"); }
       const due = x.due ?? (t.dueDays ? new Date(Date.parse(today()) + t.dueDays * 864e5).toISOString().slice(0, 10) : null), open = (await q("select id from tasks where case_id=$1 and key=$2 and done_at is null", [cid, t.key]))[0];
-      if (open) await q("update tasks set assignee=$2,due=$3 where id=$1", [open.id, x.assignee, due]); else await q("insert into tasks(case_id,key,label,assignee,due) values ($1,$2,$3,$4,$5)", [cid, t.key, t.label, x.assignee, due]);
+      if (open) await q("update tasks set assignee=$2,due=$3,ask=coalesce($4,ask) where id=$1", [open.id, x.assignee ?? null, due, x.ask]); else await q("insert into tasks(case_id,key,label,assignee,due,ask,ends_access) values ($1,$2,$3,$4,$5,$6,$7)", [cid, t.key, t.label, x.assignee ?? null, due, x.ask, t.volunteers]);
       return c.json({ ok: true }, 201);
     });
   });
   const ItemInput = z.object({ code: z.string(), estimate: cents });
   api.post("/tasks/:id/complete", async (c) => {
-    const x = await body(c, z.object({ answers: Answers, items: z.array(ItemInput).max(50).default([]) })), tid = id(c);
+    const x = await body(c, z.object({ answers: Answers, items: z.array(ItemInput).max(50).default([]), hours: z.number().positive().max(24).nullish() })), tid = id(c);
     return run(c, async (q, me) => {
       const t = (await q("select * from tasks where id=$1 and done_at is null", [tid]))[0] ?? fail(404, "Task not found or already done"), { k, cfg } = await caseRow(q, t.case_id), def = cfg.tasks.find((z) => z.key === t.key) ?? fail(409, "This task is no longer part of the process");
       need(!me.readOnly && (t.assignee === me.userId || (staff(me) && roleIs(me, def.manageRoles)))); if (!def.stages.includes(k.stage)) fail(409, "The case has moved on from this task");
       const v = answers(def.fields, x.answers); complete(def.fields, v, await scopeOf(q, me, k, cfg));
       if (x.items.length && !def.addsItems) fail(422, "This task doesn't list costs"); for (const i of x.items) await addItem(q, me, cfg, k.id, i);
-      await q("update tasks set data=$2, done_by=$3, done_at=now() where id=$1", [tid, JSON.stringify(v), me.userId]); return c.json({ ok: true });
+      await q("update tasks set data=$2, done_by=$3, done_at=now() where id=$1", [tid, JSON.stringify(v), me.userId]);
+      const on = def.fields.filter((f) => f.type === "date").map((f) => v[f.key] as string | null).find((x) => x && x <= today()) ?? today();
+      if (x.hours && me.volunteering === "volunteer") await q("insert into volunteer_hours(workspace_id,user_id,on_date,hours,what,task_id) values ($1,$2,$3,$4,$5,$6)", [me.ws, me.userId, on, x.hours, t.label, tid]);
+      return c.json({ ok: true });
     });
   });
   const saveRecord = async (c: C, rid: string | null) => {
@@ -580,7 +579,8 @@ export function createApp(d: Deps) {
     const x = await body(c, z.array(Role).min(1).max(40));
     return run(c, async (q, me) => {
       admin(me); if (new Set(x.map((r) => r.key)).size !== x.length) fail(422, "Two roles have the same short name");
-      if (x.some((r) => r.admin && (r.scope !== "all" || r.readOnly))) fail(422, "Administrators need to see every case and be able to make changes"); if (!x.find((r) => r.key === me.role)?.admin) fail(409, "You can't remove your own administrator access");
+      if (x.some((r) => r.admin && (r.scope !== "all" || r.readOnly))) fail(422, "Administrators need to see every case and be able to make changes");
+      for (const r of x) { if (r.volunteering === "volunteer" && (r.scope !== "assigned" || r.readOnly)) fail(422, `"${r.label}": volunteers can only see what's assigned to them, and need to be able to make changes`); if (r.volunteering === "coordinator" && (r.scope === "org" || r.readOnly)) fail(422, `"${r.label}": coordinators work across the whole organization and need to be able to make changes`); } if (!x.find((r) => r.key === me.role)?.admin) fail(409, "You can't remove your own administrator access");
       for (const u of await q("select distinct role, (org_id is null) no_org from users")) { const r = x.find((r) => r.key === u.role); if (!r) fail(409, `People still have the role "${me.roles.find((r) => r.key === u.role)?.label ?? u.role}"`); if (r!.scope === "org" && u.no_org) fail(409, `Someone with the role "${r!.label}" has no organization`); }
       for (const t of await q("select published from case_types where published is not null")) { const cfg = CaseConfig.parse(t.published), p = problems(cfg, x)[0]; if (p) fail(409, `${cfg.name}, ${p.where}: ${p.message}`); }
       await q("update workspaces set roles=$2 where id=$1", [me.ws, JSON.stringify(x)]); return c.json({ ok: true });
@@ -595,7 +595,9 @@ export function createApp(d: Deps) {
   api.get("/users", (c) => run(c, async (q, me) => { need(me.admin || me.people || me.scope === "all"); return c.json(await q("select u.id,u.name,u.email,u.role,u.active,u.org_id,o.name org from users u left join orgs o on o.id=u.org_id order by o.name nulls first,u.name")); }));
   const User = z.object({ name: text(120), email: z.email(), role: z.string(), orgId: uuid.nullable(), active: z.boolean() });
   const checkUser = async (q: Q, me: Me, x: z.output<typeof User>, uid?: string) => {
-    need(me.admin || me.people); const r = me.roles.find((r) => r.key === x.role) ?? fail(422, "Choose a role");
+    const r = me.roles.find((r) => r.key === x.role) ?? fail(422, "Choose a role");
+    if (!me.admin && me.volunteering === "coordinator" && r.volunteering === "volunteer" && !x.orgId) { const old = uid ? (await q("select role from users where id=$1", [uid]))[0] : null; if (!uid || me.roles.find((z) => z.key === old?.role)?.volunteering === "volunteer") return; }
+    need(me.admin || me.people);
     if (r.scope === "org" && !x.orgId) fail(422, "This role needs an organization");
     if (!me.admin) { if (r.admin || r.scope === "all" || x.orgId !== me.orgId) fail(403, "You can only manage people in your own organization, below administrator level"); const old = uid && (await q("select role from users where id=$1", [uid]))[0]; if (old && me.roles.find((z) => z.key === old.role)?.scope === "all") fail(403, "Only an administrator can change this person"); }
     if (uid === me.userId && (!x.active || x.role !== me.role)) fail(409, "You can't remove your own access");
@@ -606,6 +608,7 @@ export function createApp(d: Deps) {
   api.post("/partners/keys", async (c) => { const x = await body(c, z.object({ name: text(100) })); return run(c, async (q, me) => { admin(me); const key = randomToken(); await q("insert into api_keys(workspace_id,name,key_hash) values ($1,$2,$3)", [me.ws, x.name, await sha256(key)]); return c.json({ key }, 201); }); });
   api.post("/partners/keys/:id/off", (c) => run(c, async (q, me) => { admin(me); await q("update api_keys set active=false where id=$1", [id(c)]); return c.json({ ok: true }); }));
   api.post("/intake/:id/resolve", (c) => run(c, async (q, me) => { admin(me); await q("update intake set resolved=true where id=$1", [id(c)]); return c.json({ ok: true }); }));
+  volunteering(api, { run, body, id, need, today, elevated, typeRow, caseRow });
   app.route("/api", api);
   app.all("/api/*", () => fail(404, "Not found"));
   return app;

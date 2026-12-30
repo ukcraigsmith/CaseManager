@@ -9,8 +9,8 @@ export const SAMPLE_WORKSPACES = [
   { name: "Harbor Community Services", slug: "harbor", note: "Emergency assistance and workforce training in one organization", people: [
     ["Alana Brooks", "alana@harbor.example", "admin", null], ["Jerome Tate", "jerome@harbor.example", "supervisor", null], ["Mina Castillo", "mina@harbor.example", "caseworker", null], ["Owen Frye", "owen@harbor.example", "finance", null], ["Tess Novak", "tess@harbor.example", "instructor", null], ["Gail Winters", "gail@harbor.example", "viewer", null],
   ] },
-  { name: "Grace Street Outreach", slug: "grace", note: "A church outreach team with a few volunteers", people: [
-    ["Ruth Caldwell", "ruth@gracestreet.example", "admin", null], ["Ben Ashworth", "ben@gracestreet.example", "caseworker", null], ["Lily Tran", "lily@gracestreet.example", "volunteer", null],
+  { name: "Grace Street Outreach", slug: "grace", note: "A church outreach team: households on one side, volunteers on the other", people: [
+    ["Ruth Caldwell", "ruth@gracestreet.example", "admin", null], ["Ben Ashworth", "ben@gracestreet.example", "caseworker", null], ["Nora Ellis", "nora@gracestreet.example", "coordinator", null], ["Lily Tran", "lily@gracestreet.example", "volunteer", null], ["Omar Haddad", "omar@gracestreet.example", "volunteer", null],
   ] },
 ] as const satisfies { name: string; slug: string; note: string; people: readonly (readonly [string, string, string, number | null])[] }[];
 export const SAMPLE_OPERATOR = ["Pat Lindgren", "pat@platform.example"] as const;

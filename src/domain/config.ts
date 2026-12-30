@@ -33,7 +33,9 @@ export const CaseConfig = z.object({
     ask: z.array(Field).max(20).default([]), tone: z.enum(["main", "other", "danger"]).default("main"), notSameAs: z.string().default(""), signal: z.string().max(60).default(""),
     money: z.enum(["none", "release", "pay"]).default("none"),
   })).max(100),
-  tasks: z.array(z.object({ key, label, stages: z.array(key).min(1), assignRoles: roles, manageRoles: roles, fields: z.array(Field).max(40), dueDays: z.number().int().positive().nullable().default(null), addsItems: z.boolean().default(false) })).max(40).default([]),
+  tasks: z.array(z.object({ key, label, stages: z.array(key).min(1), assignRoles: roles, manageRoles: roles, fields: z.array(Field).max(40), dueDays: z.number().int().positive().nullable().default(null), addsItems: z.boolean().default(false),
+    /** Can be offered to volunteers, who pick it up themselves. Whoever only sees assigned cases loses sight of the case once it's done. */
+    volunteers: z.boolean().default(false) })).max(40).default([]),
   /** Logs that grow over the life of a case: visit notes, goals, placements. */
   records: z.array(z.object({ key, one: label, many: label, help, fields: z.array(Field).min(1).max(40), editRoles: roles, stages: z.array(key).default([]), sharedWithAssigned: z.boolean().default(false) })).max(20).default([]),
   costs: z.object({
@@ -50,7 +52,9 @@ export type CaseConfigInput = z.input<typeof CaseConfig>;
 export type Stage = CaseConfig["stages"][number];
 export type Action = CaseConfig["actions"][number];
 
-export const Role = z.object({ key, label, /** all: every case in the workspace. org: their organization's. assigned: only cases with a task of theirs. */ scope: z.enum(["all", "org", "assigned"]), admin: z.boolean().default(false), readOnly: z.boolean().default(false), managesPeople: z.boolean().default(false) });
+export const Role = z.object({ key, label, /** all: every case in the workspace. org: their organization's. assigned: only cases with a task of theirs. */ scope: z.enum(["all", "org", "assigned"]), admin: z.boolean().default(false), readOnly: z.boolean().default(false), managesPeople: z.boolean().default(false),
+  /** volunteer: takes shifts and requests. coordinator: runs shifts, hours and the volunteer list. */
+  volunteering: z.enum(["none", "volunteer", "coordinator"]).default("none") });
 export type Role = z.infer<typeof Role>;
 export const RESUME = "@resume";
 
@@ -99,7 +103,7 @@ export function problems(c: CaseConfig, workspaceRoles: Role[]): Problem[] {
   for (const d of c.documents) check(`Document ${d.label}`, d.requiredIf);
   for (const x of c.checks) { if (!x.rule.trim()) say(`Rule ${x.label}`, "The rule is empty"); check(`Rule ${x.label}`, x.rule); }
   for (const a of c.actions) { const w = `Action ${a.label}`; wantStages(w, a.from); if (a.to !== RESUME) wantStages(w, [a.to]); wantRoles(w, a.roles, !a.portal); wantRoles(w, a.exceptionRoles); check(w, a.when); dup(w, a.ask.map((f) => f.key)); checkFields(w, a.ask, a.ask.map((f) => f.key)); if (a.when.trim() && !a.whenHelp.trim()) say(w, "Say what has to happen first, so people know why the action isn't available"); if (a.notSameAs && !c.actions.some((b) => b.key === a.notSameAs)) say(w, `There is no action called "${a.notSameAs}"`); if (a.money !== "none" && !c.costs) say(w, "It moves money, but costs are off"); }
-  for (const t of c.tasks) { const w = `Task ${t.label}`; wantStages(w, t.stages); wantRoles(w, t.assignRoles, true); wantRoles(w, t.manageRoles, true); dup(w, t.fields.map((f) => f.key)); checkFields(w, t.fields, t.fields.map((f) => f.key)); if (t.addsItems && !c.costs) say(w, "It lists costs, but costs are off"); }
+  for (const t of c.tasks) { const w = `Task ${t.label}`; wantStages(w, t.stages); wantRoles(w, t.assignRoles, true); wantRoles(w, t.manageRoles, true); dup(w, t.fields.map((f) => f.key)); checkFields(w, t.fields, t.fields.map((f) => f.key)); if (t.addsItems && !c.costs) say(w, "It lists costs, but costs are off"); if (t.volunteers && !workspaceRoles.some((r) => r.volunteering === "volunteer" && t.assignRoles.includes(r.key))) say(w, "It's offered to volunteers, so let a volunteer role do it"); }
   for (const r of c.records) { const w = `Log ${r.many}`; wantStages(w, r.stages); wantRoles(w, r.editRoles, true); dup(w, r.fields.map((f) => f.key)); checkFields(w, r.fields, r.fields.map((f) => f.key)); if (r.fields.some((f) => f.encrypted)) say(w, "Protected questions belong in a form, not a log"); }
   if (c.costs) { const k = c.costs; wantStages("Costs", [...k.addStages, ...k.approveStages, ...k.completeStages]); wantRoles("Costs", k.addRoles); wantRoles("Costs", k.approveRoles, true); wantRoles("Costs", k.completeRoles, true); wantRoles("Costs", k.overLimitRoles); if (!k.catalog.length) say("Costs", "Add at least one cost item"); k.periods.forEach((p, i) => { if (p.end < p.start) say("Costs", `${p.label} ends before it starts`); if (i && p.start <= k.periods[i - 1]!.end) say("Costs", `${p.label} overlaps ${k.periods[i - 1]!.label}`); }); }
   if (c.routing) { const f = fieldOf(c, c.routing.field); if (!f || !["text", "choice"].includes(f.type)) say("Routing", "Choose a short text or pick-one question to route by"); check("Routing", c.routing.priority); }

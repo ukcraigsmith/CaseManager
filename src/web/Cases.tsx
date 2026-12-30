@@ -36,7 +36,7 @@ export function Work() {
     {!mine.length && !groups.length && <div className="card"><p>Nothing is waiting for you. New work appears here when it's assigned.</p></div>}</Page>;
 }
 export function NewCase({ id }: { id: string }) {
-  const me = useMe(), cfg = useType(id)!, orgs = useLoad<any[]>(me.scope === "all" ? "/orgs" : null), need = new Set([...cfg.title, ...cfg.unique]), fields = cfg.sections.filter((s, i) => i === 0 || s.fields.some((f) => need.has(f.key))).flatMap((s) => s.fields);
+  const me = useMe(), cfg = useType(id)!, orgs = useLoad<any[]>(me.scope === "all" ? "/orgs" : null), need = new Set([...cfg.title, ...cfg.unique, ...cfg.listFields]), fields = cfg.sections.filter((s, i) => i === 0 || s.fields.some((f) => need.has(f.key))).flatMap((s) => s.fields);
   return <Page title={`New ${cfg.one.toLowerCase()}`} sub={cfg.name}><div className="card"><Ask fields={fields} scope={(v) => scopeFor(cfg, v, me.today)} label="Create" onSend={async (v, f) => { location.hash = "case/" + (await send("POST", "/cases", { type: id, answers: v, orgId: f.get("org") || null })).id; }}>
     {!!orgs.data?.length && <div className="field"><label htmlFor="org">Organization</label><select id="org" name="org"><option value="">{cfg.routing ? "Assign automatically" : "None"}</option>{orgs.data.filter((o) => o.active).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></div>}</Ask></div></Page>;
 }
