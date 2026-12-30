@@ -1,11 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { ProgramConfig, Stage } from "../domain/program";
+import type { CaseConfig, Role } from "../domain/config";
+import { stageOf } from "../domain/config";
 import { get } from "./api";
 
-export interface Me { id: string; name: string; email: string; role: string; orgId: string | null; orgName: string | null; caseId?: string; today: string; program: ProgramConfig; version: number; counties: string[] }
+export interface CaseType { id: string; version: number; active: boolean; changed: boolean; draftName?: string; config: CaseConfig | null }
+export interface Me { id: string; name: string; email: string; scope: "all" | "org" | "assigned" | "applicant" | "operator"; admin: boolean; readOnly: boolean; managesPeople: boolean; role: string; roleLabel: string; roles: Role[]; orgId: string | null; orgName: string | null; workspace?: string; caseId?: string; today: string; types: CaseType[] }
 export const MeContext = createContext<{ me: Me; refresh: () => Promise<void> }>(null as any);
 export const useMe = () => useContext(MeContext).me;
-export const ROLES: Record<string, string> = { opae_admin: "OPAE administrator", opae_viewer: "OPAE read-only", agency_manager: "Agency manager", agency_staff: "Agency staff", contractor: "Contractor", inspector: "Inspector" };
+export const useRefresh = () => useContext(MeContext).refresh;
+/** The published configuration of one kind of case. */
+export const useType = (id: string) => useMe().types.find((t) => t.id === id)?.config ?? null;
+export const roleName = (me: Me, key: string) => me.roles.find((r) => r.key === key)?.label ?? key;
 
 export const money = (c: number | null | undefined, exact = false) => c == null ? "–" : (c / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: exact || c % 100 ? 2 : 0, minimumFractionDigits: exact || c % 100 ? 2 : 0 });
 export const date = (d: string | null | undefined) => !d ? "–" : new Date(d.length === 10 ? d + "T12:00:00" : d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -60,11 +65,11 @@ export function Field({ label, name, hint, type = "text", value, required, neede
 }
 export function Page({ title, children, aside, sub }: { title: string; children: ReactNode; aside?: ReactNode; sub?: ReactNode }) {
   const h = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { document.title = title + " · Comfort Assist"; h.current?.focus({ preventScroll: true }); window.scrollTo(0, 0); }, [title]);
+  useEffect(() => { document.title = title + " · Case manager"; h.current?.focus({ preventScroll: true }); window.scrollTo(0, 0); }, [title]);
   return <><header className="page-head"><div><h1 ref={h} tabIndex={-1}>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>{aside}</header>{children}</>;
 }
 export const Section = ({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) => <section className="card"><div className="card-head"><h2>{title}</h2>{aside}</div>{children}</section>;
-export function StageTag({ stage }: { stage: Stage }) { return <span className={"tag s-" + stage}>{useMe().program.stages[stage]?.label ?? stage}</span>; }
+export function StageTag({ cfg, stage }: { cfg: CaseConfig | null; stage: string }) { const s = cfg && stageOf(cfg, stage); return <span className={"tag s-" + (s?.kind ?? "open")}>{s?.label ?? stage}</span>; }
 export const Tag = ({ kind, children }: { kind: "good" | "warn" | "bad" | "plain"; children: ReactNode }) => <span className={"tag t-" + kind}>{children}</span>;
 
 export interface Col { h: string; cell: (r: any) => ReactNode; num?: boolean }
@@ -75,7 +80,8 @@ export function Table({ cols, rows, empty, caption }: { cols: Col[]; rows: any[]
     <tbody>{rows.map((r, i) => <tr key={r.id ?? i}>{cols.map((c) => <td key={c.h} data-l={c.h} className={c.num ? "num" : ""}>{c.cell(r)}</td>)}</tr>)}</tbody></table>;
 }
 export function daysAtStep(since: string) { return Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 864e5)); }
-export function Age({ row }: { row: any }) {
-  const target = useMe().program.stages[row.stage as Stage]?.targetDays, d = daysAtStep(row.stage_since);
+export const overdue = (cfg: CaseConfig | null, row: any) => { const t = cfg && stageOf(cfg, row.stage)?.targetDays; return !!t && daysAtStep(row.stage_since) > t; };
+export function Age({ row, cfg }: { row: any; cfg: CaseConfig | null }) {
+  const target = cfg && stageOf(cfg, row.stage)?.targetDays, d = daysAtStep(row.stage_since);
   return target && d > target ? <span className="late">{plural(d, "day")}, {d - target} over</span> : <>{d ? plural(d, "day") : "Today"}</>;
 }

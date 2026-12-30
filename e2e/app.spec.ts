@@ -1,81 +1,69 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-const signIn = async (page: Page, name: string) => { await page.goto("/"); await page.getByRole("button", { name: new RegExp(name) }).click(); await expect(page.getByRole("navigation")).toBeVisible(); };
+const signIn = async (page: Page, name: string) => { await page.goto("/"); await page.getByRole("button", { name: new RegExp(name) }).click(); await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible(); };
+const swap = async (page: Page, name: string, url?: string) => { await page.getByRole("button", { name: "Sign out" }).click(); await page.getByRole("button", { name: new RegExp(name) }).click(); await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible(); if (url) await page.goto(url); };
 const clean = async (page: Page, where: string) => {
   await expect(page.getByText("Loading…")).toHaveCount(0);
   const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
-  expect(r.violations.map((v) => `${where}: ${v.id} ${v.nodes[0]!.html.slice(0, 160)}`)).toEqual([]);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), where + " scrolls sideways").toBeLessThanOrEqual(0);
+  expect.soft(r.violations.map((v) => `${where}: ${v.id} ${v.nodes[0]!.html.slice(0, 160)}`)).toEqual([]);
+  expect.soft(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), where + " scrolls sideways").toBeLessThanOrEqual(0);
 };
 const shot = async (page: Page, name: string) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+const next = (page: Page) => page.getByRole("region", { name: "Next step" });
+const main = (page: Page) => page.getByRole("navigation", { name: "Main" });
 
-for (const [size, width] of [["wide", 1280], ["phone", 390]] as const) {
-  test(`every OPAE screen is accessible and fits (${size})`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto("/"); await clean(page, "sign-in"); await shot(page, size + "-signin");
-    await signIn(page, "Dana Whitfield");
-    for (const p of ["overview", "cases", "funding", "reports", "organizations", "people", "rules", "handoffs", "new-case"]) { await page.goto("/#" + p); await page.waitForTimeout(300); await clean(page, p); await shot(page, `${size}-${p}`); }
-    for (const who of ["Hughes", "Dunn", "Carver", "Novak", "Rowe", "Delgado", "Price"]) {
-      await page.goto("/#cases"); await page.getByLabel("Search").fill(who); await expect(page.getByRole("status")).toHaveText("1 case");
-      await page.getByRole("link", { name: /^CA-/ }).click(); await expect(page.getByRole("heading", { level: 1 })).toContainText(who);
-      for (const t of ["Application", "Job", "Funding", "Notes", "History"]) { await page.getByRole("group", { name: "Case sections" }).getByRole("button", { name: t }).click(); await clean(page, `${who} ${t}`); if (["Dunn", "Carver"].includes(who)) await shot(page, `${size}-${who}-${t}`); }
+for (const [size, width] of [["wide", 1280], ["phone", 390]] as const) for (const [ws, admin, types] of [["harbor", "Alana Brooks", ["Emergency assistance"]], ["harbor-2", "Alana Brooks", ["Workforce training"]], ["buckeye", "Dana Whitfield", ["Home repair and weatherization"]], ["grace", "Ruth Caldwell", ["Community outreach"]]] as const)
+  test(`every screen is accessible and fits: ${ws}, ${size}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 }); await page.goto("/"); if (ws === "grace") { await clean(page, "sign-in"); await shot(page, size + "-signin"); }
+    await signIn(page, admin);
+    for (const type of types) {
+      await main(page).getByRole("link", { name: type }).click(); const id = page.url().split("/").at(-1)!, tag = `${size}-${type.split(" ")[0]}`;
+      for (const p of ["overview", "cases", "funding", "reports", "new"]) { if (p === "funding" && !(await page.getByRole("link", { name: "Funding" }).count()) && p === "funding") continue; await page.goto(`/#${p}/${id}`); await page.waitForTimeout(250); await clean(page, `${type} ${p}`); await shot(page, `${tag}-${p}`); }
+      await page.goto("/#cases/" + id); await expect(page.getByRole("table")).toBeVisible();
+      const hrefs = await page.evaluate(() => { const by = new Map<string, string>(); for (const tr of document.querySelectorAll("tbody tr")) { const s = tr.querySelector(".tag")!.textContent!, h = tr.querySelector("a")!.getAttribute("href")!; if (!by.has(s)) by.set(s, h); } return [...by.values()]; });
+      for (const [i, h] of hrefs.slice(0, 4).entries()) { await page.goto("/" + h); const tabs = page.getByRole("group", { name: "Case sections" }).getByRole("button"); await expect(tabs.first()).toBeVisible(); for (let n = 0; n < (await tabs.count()); n++) { await tabs.nth(n).click(); await clean(page, `${type} case ${i} tab ${n}`); if (n < 1 || i === 0) await shot(page, `${tag}-case${i}-${n}`); } }
+      for (const t of ["basics", "forms", "documents", "rules", "steps", "tasks", "logs", "costs", "applicants", "preview", "publish"]) { await page.goto(`/#setup/${id}/${t}`); await page.waitForTimeout(200); const open = page.locator(".edit-open"); if (await open.count()) await open.first().click(); if (await page.locator(".edit-body .edit-open").count()) await page.locator(".edit-body .edit-open").first().click(); await clean(page, `${type} setup ${t}`); await shot(page, `${tag}-setup-${t}`); }
     }
+    if (ws !== "harbor-2") for (const p of ["types", "people", "roles", "organizations", "partners", "work"]) { await page.goto("/#" + p); await page.waitForTimeout(250); await clean(page, p); if (ws !== "buckeye") await shot(page, `${size}-${ws}-${p}`); }
+    if (ws === "grace") { await swap(page, "Pat Lindgren"); await clean(page, "workspaces"); await page.getByRole("button", { name: "New workspace" }).click(); await clean(page, "new workspace"); await shot(page, size + "-workspaces"); }
   });
-}
 
-test("a household goes from application link to payment", async ({ page }) => {
-  await signIn(page, "Luis Ortega");
-  await page.goto("/#new-case");
-  for (const [l, v] of [["First name", "Edie"], ["Last name", "Marlowe"], ["Street address", "5512 Fleet Ave"], ["City", "Cleveland"], ["ZIP code", "44105"]]) await page.getByLabel(l!).fill(v!);
-  await page.getByLabel("County").selectOption("Cuyahoga");
-  await page.getByRole("button", { name: "Create case" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Edie Marlowe");
-  const url = page.url();
-  await page.getByRole("button", { name: "Create application link" }).click();
-  await page.getByRole("link", { name: "Open as the household" }).click();
-
-  await page.getByLabel(/People living/).fill("2"); await page.getByLabel("Property type").selectOption("single_family"); await page.getByLabel(/^Electric company/).selectOption("The Illuminating Company");
-  await page.getByLabel(/for sale/).selectOption("no"); await page.getByLabel(/foreclosure/).selectOption("no"); await page.getByLabel("Own or rent").selectOption("own");
-  await clean(page, "apply 1"); await shot(page, "apply-1");
-  await page.getByRole("button", { name: "Save and continue" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("People and income");
-  await page.getByLabel(/Income per year/).nth(0).fill("24,000"); await page.getByLabel("Full name").nth(1).fill("Sol Marlowe"); await page.getByLabel("Relationship").nth(1).selectOption("Child"); await page.getByLabel(/Income per year/).nth(1).fill("0");
-  await clean(page, "apply 2"); await page.getByRole("button", { name: "Save and continue" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Documents");
-  const pdf = (name: string) => ({ name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n") });
-  await page.getByLabel("Upload proof of income").setInputFiles(pdf("stub.pdf")); await page.getByRole("button", { name: "Upload", exact: true }).nth(0).click(); await expect(page.getByText("stub.pdf")).toBeVisible();
-  await page.getByLabel("Upload electric bill").setInputFiles(pdf("bill.pdf")); await page.getByRole("button", { name: "Upload", exact: true }).nth(1).click(); await expect(page.getByText("bill.pdf")).toBeVisible();
-  await clean(page, "apply 3"); await page.getByRole("button", { name: "Continue" }).click();
-  await clean(page, "apply 4"); await shot(page, "apply-4");
-  await page.getByLabel(/full name to confirm/).fill("Edie Marlowe"); await page.getByRole("button", { name: "Submit application" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("We have your application");
-
-  await page.goto(url); await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(2);
-  await page.getByRole("button", { name: "Accept" }).first().click(); await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(1); await page.getByRole("button", { name: "Accept" }).click();
-  await page.getByRole("button", { name: "Record as eligible" }).click();
-  await page.getByLabel("Date").fill("2026-12-30"); await page.getByLabel("Inspector").selectOption({ label: "Robin Achebe" }); await page.getByRole("button", { name: "Schedule visit" }).click();
-  const swap = async (name: string) => { await page.getByRole("button", { name: "Sign out" }).click(); await page.getByRole("button", { name: new RegExp(name) }).click(); await expect(page.getByRole("navigation")).toBeVisible(); await page.goto(url); await expect(page.getByRole("heading", { level: 1 })).toHaveText("Edie Marlowe"); };
-  await expect(page.getByText("Assigned to Robin Achebe.")).toBeVisible();
-  await swap("Robin Achebe"); await clean(page, "inspector");
-  await page.getByLabel("Result").selectOption("pass"); await page.getByLabel("Findings").fill("Attic has almost no insulation."); await page.getByLabel(/^Measure 1/).selectOption("ATTIC"); await page.getByLabel(/^Estimated cost 1/).fill("3,200"); await page.getByRole("button", { name: "Record visit" }).click();
-  await expect(page.getByText(/Waiting for a manager/)).toBeVisible();
-  await swap("Priya Raman"); await page.getByRole("button", { name: "Approve", exact: true }).click();
-  await page.getByLabel("Contractor").selectOption({ label: "Casey Brandt" }); await page.getByLabel("Due date").fill("2027-02-15"); await page.getByRole("button", { name: "Issue work order" }).click(); await expect(page.getByText("1 measure still to install")).toBeVisible();
-  await swap("Casey Brandt"); await expect(page.getByText("24,000")).toHaveCount(0); await clean(page, "contractor");
-  await page.getByLabel("Install date").fill(await page.getByLabel("Install date").getAttribute("max") ?? ""); await page.getByLabel(/Final cost/).fill("3,100"); await page.getByRole("button", { name: "Record install" }).click();
-  await page.getByRole("button", { name: "Mark work complete" }).click(); await expect(page.getByText(/Schedule the final inspection/)).toBeVisible();
-  await swap("Luis Ortega"); await page.getByLabel("Date").fill("2026-12-30"); await page.getByLabel("Inspector").selectOption({ label: "Robin Achebe" }); await page.getByRole("button", { name: "Schedule visit" }).click();
-  await page.getByLabel("Result").selectOption("pass"); await page.getByLabel("Findings").fill("Verified."); await page.getByRole("button", { name: "Record visit" }).click();
-  await expect(page.getByRole("heading", { name: "Pay $3,100" })).toBeVisible();
-  await swap("Dana Whitfield"); await page.getByLabel("Payment reference").fill("EFT 77"); await page.getByRole("button", { name: "Record payment" }).click();
-  await expect(page.getByRole("heading", { name: /^Completed on/ })).toBeVisible();
-  await page.getByRole("button", { name: "Funding" }).click(); await expect(page.getByRole("cell", { name: "−$100.00" })).toBeVisible(); await shot(page, "paid");
+test("an administrator changes a case type without code, and staff get it when it's published", async ({ page }) => {
+  await signIn(page, "Ruth Caldwell"); await main(page).getByRole("link", { name: "Kinds of case" }).click(); await page.getByRole("link", { name: "Community outreach" }).last().click();
+  await page.getByRole("link", { name: "Forms" }).click(); await page.getByRole("button", { name: /^Household/ }).click(); await page.getByRole("button", { name: "Add a question" }).click();
+  await page.getByLabel("Question", { exact: true }).fill("Can we visit on Sundays?"); await page.getByLabel("Type of answer").selectOption("yesno");
+  await page.getByRole("link", { name: "Rules" }).click(); await page.getByRole("button", { name: "Add a rule" }).click(); await page.getByLabel("Name", { exact: true }).fill("Has children"); await page.getByRole("button", { name: "Add a condition" }).click();
+  await page.getByLabel("Question", { exact: true }).selectOption({ label: "Children at home" }); await page.getByLabel("Test", { exact: true }).selectOption({ label: "is at least" }); await page.getByLabel("Value", { exact: true }).fill("1");
+  await page.getByRole("link", { name: /^Steps/ }).click(); await page.getByRole("button", { name: "Add a step" }).click(); await page.getByLabel("Name", { exact: true }).fill("Follow-up"); await expect(page.getByText('Nothing leads to "Follow-up"')).toBeVisible(); await clean(page, "problems"); await shot(page, "problems");
+  await page.getByRole("link", { name: "Publish" }).click(); await expect(page.getByRole("heading", { name: /to fix before publishing/ })).toBeVisible(); await expect(page.getByRole("button", { name: /publish$/i })).toHaveCount(0);
+  await page.getByRole("link", { name: /^Steps/ }).first().click(); await page.getByRole("button", { name: "Remove Follow-up" }).click();
+  await page.getByRole("link", { name: "Try it" }).click(); await page.getByLabel(/Children at home/).fill("2"); await expect(page.getByText("Pass", { exact: true })).toBeVisible(); await page.getByLabel(/Children at home/).fill("0"); await expect(page.getByText("Doesn't meet")).toBeVisible(); await expect(page.getByText("Can we visit on Sundays?")).toBeVisible();
+  await page.getByRole("link", { name: "Publish" }).click(); await expect(page.getByText("Rule added: Has children")).toBeVisible(); await shot(page, "publish"); await page.getByRole("button", { name: "Save and publish" }).click(); await expect(page.getByRole("cell", { name: "Version 2", exact: true })).toBeVisible(); await expect(page.getByRole("heading", { name: "Nothing to publish" })).toBeVisible();
+  await swap(page, "Ben Ashworth"); await main(page).getByRole("link", { name: "Community outreach" }).click(); await page.getByRole("link", { name: /^New household/ }).click(); await page.getByLabel("First name").fill("Iris"); await page.getByLabel("Last name").fill("Bloom"); await page.getByLabel(/Children at home/).fill("1"); await page.getByRole("group", { name: /What would help/ }).getByLabel("Food").check(); await page.getByRole("group", { name: /Can we visit on Sundays/ }).getByLabel("Yes").check(); await page.getByRole("button", { name: "Create" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Iris Bloom"); await expect(page.getByText("Pass", { exact: true })).toBeVisible(); const url = page.url();
+  await next(page).getByLabel(/who/).selectOption({ label: "Lily Tran, Volunteer" }); await next(page).getByRole("button", { name: /Assign delivery/ }).click(); await expect(next(page)).toContainText("assigned to Lily Tran"); await next(page).getByRole("button", { name: "Start helping" }).click(); await expect(next(page).getByRole("heading")).toHaveText("Getting help");
+  await swap(page, "Lily Tran", url); await clean(page, "volunteer"); await shot(page, "volunteer"); await page.getByLabel("How did it go?").selectOption("Delivered or visited"); await page.getByRole("button", { name: "Complete task" }).click(); await expect(page.getByText(/^Done /)).toBeVisible();
+  await page.getByRole("button", { name: /^Help given/ }).click(); await page.getByRole("button", { name: "Add help given" }).click(); await page.getByLabel("What", { exact: true }).selectOption("Food"); await page.getByLabel(/Rough value/).fill("55"); await page.getByRole("button", { name: "Save", exact: true }).click(); await expect(page.getByText("$55")).toBeVisible();
 });
 
-test("program rules save and a stale tab can't overwrite them", async ({ page }) => {
-  await signIn(page, "Dana Whitfield"); await page.goto("/#rules");
-  const other = await page.context().newPage(); await other.goto("/#rules"); await expect(other.getByLabel(/Cost limit per home/)).toBeVisible();
-  await page.getByLabel(/Cost limit per home/).fill("15000"); await page.getByRole("button", { name: "Save rules" }).click(); await expect(page.getByText(/Rules saved/)).toBeVisible();
-  await other.getByRole("button", { name: "Save rules" }).click(); await expect(other.getByRole("alert")).toContainText("Someone else changed the rules");
+test("a request goes from the applicant's link to a payment", async ({ page }) => {
+  await signIn(page, "Mina Castillo"); await main(page).getByRole("link", { name: "Emergency assistance" }).click(); await page.getByRole("link", { name: /^New request/ }).click();
+  for (const [l, v] of [["First name", "Edie"], ["Last name", "Marlowe"], ["Street address", "55 Dock St"], ["City", "Sandusky"], ["ZIP code", "44870"]]) await page.getByLabel(l!).fill(v!);
+  await page.getByRole("button", { name: "Create" }).click(); await expect(page.getByRole("heading", { level: 1 })).toHaveText("Edie Marlowe"); const url = page.url();
+  await page.getByRole("button", { name: "Create a link for the applicant" }).click(); await page.getByRole("link", { name: "Open as the applicant" }).click(); await clean(page, "apply 1"); await shot(page, "apply-1"); await page.getByRole("button", { name: "Save and continue" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("What you need"); await expect(page.getByLabel("Rent owed")).toHaveCount(0); await page.getByLabel("Rent", { exact: true }).check(); await page.getByLabel("Rent owed").fill("$1,150"); await page.getByLabel(/Landlord/).fill("Lakeview, 555-0170"); await page.getByLabel("What happened?").selectOption("Lost job or hours"); await page.getByLabel(/have to be paid/).fill("2027-01-05");
+  await page.getByRole("group", { name: /eviction/ }).getByLabel("No").check(); await page.getByRole("group", { name: /12 months/ }).getByLabel("No").check(); await clean(page, "apply 2"); await shot(page, "apply-2"); await page.getByRole("button", { name: "Save and continue" }).click();
+  await page.getByRole("button", { name: "Add a row" }).click(); await page.getByLabel("Name").fill("Edie Marlowe"); await page.getByLabel("Income a year").fill("24,000"); await clean(page, "apply 3"); await page.getByRole("button", { name: "Save and continue" }).click();
+  for (const [i, k] of ["photo id", "bill or notice"].entries()) { await page.getByLabel("Upload " + k).setInputFiles({ name: `doc${i}.pdf`, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n") }); await page.getByRole("button", { name: "Upload", exact: true }).nth(i).click(); await expect(page.getByText(`doc${i}.pdf`)).toBeVisible(); }
+  await clean(page, "apply 4"); await page.getByRole("button", { name: "Continue" }).click(); await expect(page.getByText("$1,150")).toBeVisible(); await clean(page, "apply 5"); await page.getByLabel(/full name to sign/).fill("Edie Marlowe"); await page.getByRole("button", { name: "Submit request" }).click(); await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thank you");
+  await page.goto(url); await expect(next(page)).toContainText("Not passed yet: Photo ID, Bill or notice"); await page.getByRole("button", { name: "Documents" }).click(); await page.getByRole("button", { name: /^Accept/ }).first().click(); await expect(page.getByRole("button", { name: /^Accept/ })).toHaveCount(1); await page.getByRole("button", { name: /^Accept/ }).click();
+  await next(page).getByRole("button", { name: "Accept request" }).click(); await expect(next(page).getByRole("heading")).toHaveText("Amounts"); await page.getByRole("button", { name: "Payments" }).click(); await page.getByLabel("Payment", { exact: true }).selectOption("RENT"); await page.getByLabel("Estimated cost").fill("1,150"); await page.getByRole("button", { name: "Propose", exact: true }).click(); await expect(page.getByText("$1,150").first()).toBeVisible();
+  await swap(page, "Jerome Tate", url); await page.getByRole("button", { name: "Payments" }).click(); await clean(page, "approve"); await shot(page, "approve"); await page.getByRole("button", { name: "Approve", exact: true }).click(); await next(page).getByRole("button", { name: "Send to payment" }).click();
+  await swap(page, "Owen Frye", url); await page.getByRole("button", { name: "Payments" }).click(); await page.getByLabel("Final cost").fill("1,100"); await page.getByRole("button", { name: "Record as complete" }).click(); await next(page).getByLabel("Check or payment number").fill("Check 9"); await next(page).getByRole("button", { name: "Record payment" }).click();
+  await expect(next(page).getByRole("heading")).toContainText("Helped on"); await expect(page.getByRole("cell", { name: "−$50.00" })).toBeVisible(); await shot(page, "paid");
+});
+
+test("an operator sets up a new customer, who starts from an empty workspace", async ({ page }) => {
+  await signIn(page, "Pat Lindgren"); await page.getByRole("button", { name: "New workspace" }).click(); await page.getByLabel("Organization name").fill("River Pantry"); await page.getByLabel("Short name").fill("river"); await page.getByLabel("First administrator").fill("Eve Stone"); await page.getByLabel("Their email").fill("eve@river.example"); await page.getByLabel("Community outreach").check(); await page.getByRole("button", { name: "Create workspace" }).click(); await expect(page.getByText(/River Pantry is ready/)).toBeVisible(); await expect(page.getByRole("cell", { name: "river", exact: true })).toBeVisible();
 });

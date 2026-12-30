@@ -32,7 +32,7 @@ describe("one customer never reaches another", () => {
     expect(await h.db.tx(null, (q) => q("select id from cases"))).toEqual([]);
   });
   it("and an operator sees workspaces but nothing in them", async () => {
-    const pat = h.as("pat"); expect((await pat("GET", "/workspaces")).body).toHaveLength(2);
+    const pat = h.as("pat"); expect((await pat("GET", "/workspaces")).body).toHaveLength(3);
     for (const p of ["/cases", "/users", "/orgs", `/types/${h.types.home_repair}/draft`]) expect(await st(pat("GET", p)), p).toBe(403);
     expect(await h.db.tx({ scope: "operator", actor: "op" }, (q) => q("select id from cases union all select id from users"))).toEqual([]);
     expect(await st(h.as("dana")("GET", "/workspaces"))).toBe(403); expect(await st(h.as("dana")("POST", "/workspaces", { name: "X", slug: "xx", adminName: "X", adminEmail: "x@x.example", templates: [] }))).toBe(403);
@@ -90,6 +90,10 @@ describe("a case follows its configuration", () => {
   it("two people pressing the same button move the case once", async () => { const id = await h.caseAt("review"), r = await Promise.all([h.act("luis", id, "eligible"), h.act("priya", id, "eligible")]); expect(r.map((x) => x.status).sort()).toEqual([200, 409]); });
   it("finds the same home twice, even in another agency", async () => {
     await h.ok(h.as("luis")("POST", "/cases", { type: h.types.home_repair, answers: h.home({ address: "77 North Elm Street" }) })); const r = await h.as("helen")("POST", "/cases", { type: h.types.home_repair, answers: h.home({ address: "77 N. Elm St" }) }); expect(r.status).toBe(409); expect(r.body.error).toContain("already");
+  });
+  it("doesn't demand an optional answer just because duplicates are matched on it", async () => {
+    const ben = h.as("ben"), t = (await h.ok(ben("GET", "/me"))).types[0].id, add = (answers: object) => ben("POST", "/cases", { type: t, answers: { first_name: "Al", last_name: "Ray", needs: ["Food"], ...answers } });
+    expect(await st(add({}))).toBe(201); expect(await st(add({}))).toBe(201); expect(await st(add({ phone: "555-0100" }))).toBe(201); expect(await st(add({ phone: "555 0100" }))).toBe(409);
   });
   it("runs a process with no money at all", async () => {
     const mina = h.as("mina"), id = (await h.ok(mina("POST", "/cases", { type: h.types.workforce, answers: { first_name: "Jo", last_name: "Lee", email: "jo@x.example", birth_date: "1990-01-01", education: "Degree", employed: false } }))).id;

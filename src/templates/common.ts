@@ -25,6 +25,7 @@ export const ROLES = {
   inspector: { key: "inspector", label: "Inspector", scope: "assigned" },
   contractor: { key: "contractor", label: "Contractor", scope: "assigned" },
   instructor: { key: "instructor", label: "Instructor", scope: "assigned" },
+  volunteer: { key: "volunteer", label: "Volunteer", scope: "assigned" },
 } satisfies Record<string, RoleInput>;
 export const STAFF = ["admin", "supervisor", "caseworker"];
 

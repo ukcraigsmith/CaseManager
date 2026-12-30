@@ -13,13 +13,13 @@ const boot = document.getElementById("boot")!;
 try {
   const [wasm, initdb, data] = await Promise.all([unpack("wasm"), unpack("initdb"), unpack("data")]);
   const pg = await PGlite.create({ pgliteWasmModule: await WebAssembly.compile(wasm), initdbWasmModule: await WebAssembly.compile(initdb), fsBundle: new Blob([data]) });
-  boot.textContent = "Creating sample households…";
+  boot.textContent = "Creating sample cases…";
   const today = new Intl.DateTimeFormat("en-CA").format(new Date());
   const { app } = await sampleApp(pg, schema, { baseUrl: "", today, key: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))), seed: true });
   env.demo = true;
   env.send = async (path, init) => app.request("http://trial" + path, init);
   env.save = async (name, blob) => {
-    const box = document.createElement("dialog"), csv = name.endsWith(".csv");
+    const box = document.createElement("dialog"), csv = /\.(csv|json)$/.test(name);
     box.style.cssText = "max-width:min(900px,92vw);border:1px solid #d5dde4;border-radius:12px;padding:22px;font:inherit";
     const h = document.createElement("h2"), p = document.createElement(csv ? "pre" : "p"), b = document.createElement("button");
     h.textContent = name; p.textContent = csv ? await blob.text() : "The installed app downloads this file. This trial only holds a sample document.";

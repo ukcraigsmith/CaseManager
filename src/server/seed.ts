@@ -13,7 +13,7 @@ const ORGS = [
   { name: "Maumee Valley Neighbors", serves: ["Lucas", "Wood", "Fulton", "Ottawa"], capacity: 10 },
   { name: "Steel Valley Home Partners", serves: ["Mahoning", "Trumbull", "Ashtabula", "Columbiana"], capacity: 10 },
 ];
-const USES: Record<string, string[]> = { buckeye: ["home_repair"], harbor: ["emergency_assistance", "workforce"] };
+const USES: Record<string, string[]> = { buckeye: ["home_repair"], harbor: ["emergency_assistance", "workforce"], grace: ["community_outreach"] };
 
 /** Runs as the database owner. */
 export async function seedBasics(q: Q) {
@@ -135,6 +135,19 @@ export async function seedCases(app: AppLike, owner: Q, clock: { set(day: string
     if (step === "exited") await act(staff, id, "exit", { reason: "Moved away" });
     if (far >= 3) await act(staff, id, "search"); if (job) { const began = step === "completed" ? days + 185 : days; await log("job", { employer: job[0], role: job[1], start: back(began), wage: job[2], kind: "Full time" }); await act(staff, id, "place"); }
     if (step === "completed") { clock.set(back(days)); await act(staff, id, "complete"); } await age(id, days, start);
+  }
+
+  // A small church outreach team.
+  const ben = as("ben@gracestreet.example"), lily = as("lily@gracestreet.example"), outreach = (await typesOf(ben))[0]!.id;
+  const FAMILIES: [string, string, string[], number, number, string, number, [number, string, string, number][]][] = [
+    ["Nadia", "Flores", ["Food", "Baby supplies"], 1, 3, "helping", 21, [[20, "Food", "Two bags of groceries", 80], [9, "Baby supplies", "Diapers and formula", 45]]], ["Earl", "Simmons", ["Visit or prayer", "Transport"], 1, 0, "helping", 12, [[11, "Transport", "Ride to the clinic", 20]]], ["Joy", "Okonkwo", ["Clothing"], 2, 2, "new", 1, []],
+    ["Peter", "Lang", ["Rent or bills"], 2, 1, "well", 40, [[38, "Rent or bills", "Water bill", 95], [30, "Food", "Weekly box", 60]]], ["Maria", "Dale", ["Food"], 1, 1, "helping", 70, [[68, "Food", "Weekly box", 60], [40, "Food", "Weekly box", 60], [12, "Food", "Weekly box", 60]]],
+  ];
+  for (const [first_name, last_name, needs, adults, children, step, days, given] of FAMILIES) {
+    clock.set(back(days)); const id: string = (await ben("POST", "/cases", { type: outreach, answers: { first_name, last_name, phone: `555-01${70 + days % 30}`, city: "Springfield", adults, children, needs, heard: "Member or friend" } })).id;
+    if (step !== "new") await act(ben, id, "welcome"); for (const [ago, kind, details, value] of given) await ben("POST", `/cases/${id}/records`, { kind: "given", answers: { date: back(ago), kind, details, value: value * 100, volunteer_hours: 1.5 } });
+    if (first_name === "Nadia") { const p = ((await ben("GET", `/cases/${id}`)).people as any[]).find((p) => p.role === "volunteer"); await ben("POST", `/cases/${id}/tasks`, { key: "visit", assignee: p.id, due: back(-3) }); await ben("POST", `/cases/${id}/records`, { kind: "referral", answers: { date: back(8), to: "County WIC office", status: "Contact made" } }); }
+    if (first_name === "Earl") await doTask(ben, lily, id, "visit", "volunteer", { date: back(10), outcome: "Delivered or visited", notes: "Glad to have company." }); if (step === "well") await act(ben, id, "well"); await age(id, step === "well" ? 5 : days, days);
   }
   clock.set(end);
 }

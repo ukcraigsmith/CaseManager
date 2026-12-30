@@ -116,7 +116,7 @@ export function createApp(d: Deps) {
   };
   const openCase = async (q: Q, me: Me, t: Awaited<ReturnType<typeof typeRow>>, input: Values, more: { source: string; orgId?: string | null; externalId?: string }) => {
     const { cfg } = t, v = answers(allFields(cfg), input);
-    const gaps = [...new Set([...cfg.title, ...cfg.unique])].filter((f) => v[f] == null).map((f) => fieldOf(cfg, f)!.label);
+    const gaps = [...new Set([...cfg.title, ...cfg.unique.filter((f) => fieldOf(cfg, f)!.required)])].filter((f) => v[f] == null).map((f) => fieldOf(cfg, f)!.label);
     if (gaps.length) fail(422, "Still needed: " + gaps.join(", "));
     const key = uniqueKey(cfg, v);
     if (key && (await q("select already_exists($1,$2) y", [t.id, key]))[0]!.y) fail(409, `There is already a ${cfg.one.toLowerCase()} with these details. If you can't find it, another organization may have it.`);
@@ -332,7 +332,7 @@ export function createApp(d: Deps) {
       const { k, cfg } = await caseRow(q, cid), s = cfg.sections.find((s) => s.key === c.req.param("key")) ?? fail(404, "Form not found");
       if (!mayEdit(me, k, cfg, s)) fail(403, "This form can't be changed at this step or by your role");
       const v = await seal(cfg, cid, answers(s.fields, x));
-      if (cfg.unique.some((f) => f in v && v[f] == null) || cfg.title.some((f) => f in v && v[f] == null)) fail(422, "The details that identify this case can't be blank");
+      if (cfg.unique.some((f) => f in v && v[f] == null && fieldOf(cfg, f)!.required) || cfg.title.some((f) => f in v && v[f] == null)) fail(422, "The details that identify this case can't be blank");
       const saved = await q("update case_sections set data=data||$3::jsonb, shared=$4 where case_id=$1 and section=$2 returning section", [cid, s.key, JSON.stringify(v), s.sharedWithAssigned]);
       if (!saved.length) await q("insert into case_sections values ($1,$2,$3,$4)", [cid, s.key, s.sharedWithAssigned, JSON.stringify(v)]); // a form added after the case was opened
       await refresh(q, me, k, cfg); return c.json({ ok: true });
@@ -505,7 +505,7 @@ export function createApp(d: Deps) {
   const groupable = (cfg: CaseConfig) => allFields(cfg).filter((f) => !f.encrypted && (["choice", "yesno", "multichoice"].includes(f.type) || f.key === cfg.routing?.field)).map((f) => ({ key: f.key, label: f.label }));
   const paidJoin = "left join (select case_id, sum(amount) paid from ledger where kind='pay' group by case_id) l on l.case_id=k.id";
   api.get("/types/:id/report", (c) => run(c, async (q, me) => {
-    need(staff(me)); const t = await typeRow(q, id(c)), { cfg } = t, by = groupable(cfg).find((g) => g.key === c.req.query("by"))?.key ?? groupable(cfg)[0]?.key;
+    need(staff(me)); const t = await typeRow(q, id(c)), { cfg } = t, by = groupable(cfg).find((g) => g.key === c.req.query("by"))?.key ?? groupable(cfg).find((g) => cfg.listFields.includes(g.key))?.key ?? groupable(cfg)[0]?.key;
     const done = await q("select finished_on from cases where type_id=$1 and stage_kind='done'", [t.id]), paid = await q(`select period, ${S("pay")} paid from ledger where type_id=$1 and fund='main' group by period`, [t.id]);
     const section = by && cfg.sections.find((s) => s.fields.some((f) => f.key === by))!.key;
     const groups = by ? await q(`select v.x value, count(*)::int cases, count(*) filter (where k.stage_kind='done')::int finished, coalesce(sum(l.paid),0)::float8 paid from cases k join case_sections s on s.case_id=k.id and s.section=$2 ${paidJoin}
@@ -515,7 +515,7 @@ export function createApp(d: Deps) {
       const data = await q("select r.case_id, r.data from records r join cases k on k.id=r.case_id where k.type_id=$1 and r.kind=$2", [t.id, r.key]), tally: Row[] = [];
       for (const f of r.fields) {
         if (["number", "money"].includes(f.type)) { const xs = data.map((x) => x.data[f.key]).filter((x) => typeof x === "number"); tally.push({ label: f.label, type: f.type, total: xs.reduce((a, b) => a + b, 0), average: xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null }); }
-        if (f.type === "choice") tally.push({ label: f.label, type: f.type, counts: f.options.map((o) => [o, data.filter((x) => x.data[f.key] === o).length]) });
+        if (f.type === "choice") tally.push({ label: f.label, type: f.type, counts: f.options.map((o) => [o, data.filter((x) => x.data[f.key] === o).length]).filter((x) => x[1]) });
       }
       logs.push({ key: r.key, label: r.many, entries: data.length, cases: new Set(data.map((x) => x.case_id)).size, tally });
     }
