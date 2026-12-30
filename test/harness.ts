@@ -5,6 +5,7 @@ import { createApp } from "../src/server/app";
 import { Vault } from "../src/server/crypto";
 import { pgliteDb, poolDb, type Db, type Q } from "../src/server/db";
 import { SAMPLE_API_KEY, SAMPLE_PDF, seedBasics } from "../src/server/seed";
+import { SAMPLE_OPERATOR, SAMPLE_WORKSPACES } from "../src/samples";
 
 const schema = readFileSync("db/schema.sql", "utf8");
 /** A fresh database per test file. Set TEST_DATABASE_URL (a superuser) to use a real Postgres server instead of the in-process one. */
@@ -12,7 +13,7 @@ export async function harness() {
   let db: Db, owner: Q, stop: () => Promise<unknown>;
   const url = process.env.TEST_DATABASE_URL;
   if (url) {
-    pg.types.setTypeParser(1082, (s) => s);
+    pg.types.setTypeParser(1082, (s) => s); pg.types.setTypeParser(20, Number);
     const name = "t_" + crypto.randomUUID().replace(/-/g, ""), root = new pg.Client(url);
     await root.connect();
     await root.query("select pg_advisory_lock(1)"); // roles are shared by the whole server
@@ -42,7 +43,7 @@ export async function harness() {
     return { status: r.status, body: j, headers: r.headers };
   };
   const as = (who: string) => async (method: string, path: string, body?: unknown) => {
-    const email = { dana: "dana@opae.example", morgan: "morgan@opae.example" }[who] ?? who + "@" + ({ priya: "lakeshore", luis: "lakeshore", casey: "lakeshore", robin: "lakeshore" }[who] ?? ({ helen: "maumee", andre: "maumee", jo: "maumee", sam: "maumee" }[who] ?? "steelvalley")) + ".example";
+    const email = who.includes("@") ? who : who === "pat" ? SAMPLE_OPERATOR[1] : SAMPLE_WORKSPACES.flatMap((w) => w.people.map((p) => p[1] as string)).find((e) => e.startsWith(who + "@"))!;
     if (!tokens.has(who)) tokens.set(who, (await send({}, "POST", "/api/sample-sign-in", { email })).body.token);
     return send({ "x-sample-session": tokens.get(who)!, "x-requested-with": "case-manager" }, method, "/api" + path, body);
   };
@@ -50,35 +51,31 @@ export async function harness() {
   const applicant = (url: string) => (method: string, path: string, body?: unknown) => send({ "x-apply-token": url.split("#apply-")[1]!, "x-requested-with": "case-manager" }, method, "/api" + path, body);
 
   let n = 0;
-  const home = (over = {}) => ({ firstName: "Test", lastName: "Household", address: `${++n} Main St`, city: "Cleveland", zip: "44109", county: "Cuyahoga", ...over });
-  const file = (kind: string, bytes: Uint8Array = SAMPLE_PDF, name = "proof.pdf") => { const f = new FormData(); f.set("kind", kind); f.set("file", new File([bytes as BlobPart], name)); return f; };
   const ok = async (p: Promise<{ status: number; body: any }>) => { const r = await p; if (r.status >= 300) throw new Error(`${r.status} ${JSON.stringify(r.body)}`); return r.body; };
-  /** Takes a new Lakeshore household as far as the given stage. */
-  const caseAt = async (stage: string, o: { income?: number; estimate?: number } = {}) => {
-    const luis = as("luis"), priya = as("priya");
-    const { id } = await ok(luis("POST", "/cases", home()));
-    if (stage === "application") return id as string;
-    await ok(luis("PATCH", `/cases/${id}/application`, { householdSize: 1, utility: "The Illuminating Company", propertyType: "single_family", tenure: "own", forSale: false, inForeclosure: false }));
-    await ok(luis("PUT", `/cases/${id}/members`, [{ name: "Test", relationship: "Applicant", annualIncome: o.income ?? 2000000 }]));
-    const docs = [await ok(luis("POST", `/cases/${id}/documents`, file("income"))), await ok(luis("POST", `/cases/${id}/documents`, file("utility_bill")))];
-    await ok(luis("POST", `/cases/${id}/submit`, { certifiedName: "Test" }));
-    for (const x of docs) await ok(luis("POST", `/documents/${x.id}/review`, { accept: true }));
-    if (stage === "review") return id as string;
-    await ok(luis("POST", `/cases/${id}/decision`, { outcome: "eligible" }));
-    const people = (await ok(luis("GET", `/cases/${id}`))).people; const who = (r: string) => people.find((p: any) => p.role === r).id;
-    const visit = async () => { await ok(luis("POST", `/cases/${id}/visits`, { scheduledFor: now, assignee: who("inspector") })); return (await ok(luis("GET", `/cases/${id}`))).visits.find((v: any) => !v.completed_on).id; };
-    if (stage === "audit") return id as string;
-    await ok(as("robin")("POST", `/visits/${await visit()}/complete`, { completedOn: now, result: "pass", notes: "Fine", measures: [{ code: "ATTIC", estimate: o.estimate ?? 500000 }] }));
-    if (stage === "approval") return id as string;
-    const m = (await ok(luis("GET", `/cases/${id}`))).measures[0];
-    await ok(priya("POST", `/measures/${m.id}/decide`, { approve: true }));
-    await ok(luis("POST", `/cases/${id}/work-order`, { contractorId: who("contractor"), due: "2027-02-01" }));
-    if (stage === "work") return id as string;
-    await ok(as("casey")("POST", `/measures/${m.id}/install`, { installDate: now, finalCost: m.approved ?? m.estimate }));
-    await ok(as("casey")("POST", `/cases/${id}/work-complete`));
-    if (stage === "inspection") return id as string;
-    await ok(as("robin")("POST", `/visits/${await visit()}/complete`, { completedOn: now, result: "pass", notes: "Good" }));
-    return id as string;
+  const home = (over = {}) => ({ first_name: "Test", last_name: "Household", address: `${++n} Main St`, city: "Cleveland", zip: "44109", county: "Cuyahoga", ...over });
+  const file = (kind: string, bytes: Uint8Array = SAMPLE_PDF, name = "proof.pdf") => { const f = new FormData(); f.set("kind", kind); f.set("file", new File([bytes as BlobPart], name)); return f; };
+  const types = Object.fromEntries((await owner("select template, id from case_types")).map((t) => [t.template, t.id])) as Record<"home_repair" | "emergency_assistance" | "workforce", string>;
+  const act = (who: string, id: string, action: string, answers: object = {}, exception?: string) => as(who)("POST", `/cases/${id}/act/${action}`, { answers, exception });
+  const get = async (id: string, who = "luis") => ok(as(who)("GET", `/cases/${id}`));
+  const doTask = async (id: string, key: string, role: string, who: string, answers: object, items: object[] = []) => {
+    await ok(as("luis")("POST", `/cases/${id}/tasks`, { key, assignee: (await get(id)).people.find((p: any) => p.role === role).id }));
+    await ok(as(who)("POST", `/tasks/${(await get(id)).tasks.find((t: any) => t.key === key && !t.done_at).id}/complete`, { answers, items }));
   };
-  return { db, owner, app, as, partner, applicant, home, file, ok, caseAt, stop, setToday: (d: string) => { now = d; } };
+  /** Takes a new Lakeshore home as far as the given step. */
+  const caseAt = async (stage: string, o: { income?: number; estimate?: number } = {}) => {
+    const luis = as("luis"), id: string = (await ok(luis("POST", "/cases", { type: types.home_repair, answers: home() }))).id;
+    if (stage === "application") return id;
+    await ok(luis("PUT", `/cases/${id}/sections/home`, { utility: "Ohio Edison", utility_account: "987654321", property_type: "Single-family house", tenure: "Own", for_sale: false, foreclosure: false }));
+    await ok(luis("PUT", `/cases/${id}/sections/income`, { size: 1, household: [{ name: "Test", income: o.income ?? 2000000 }] }));
+    const docs = [await ok(luis("POST", `/cases/${id}/documents`, file("income"))), await ok(luis("POST", `/cases/${id}/documents`, file("bill")))];
+    await ok(act("luis", id, "submit", { signed: "Test" })); for (const x of docs) await ok(luis("POST", `/documents/${x.id}/review`, { accept: true }));
+    if (stage === "review") return id;
+    await ok(act("luis", id, "eligible")); if (stage === "audit") return id;
+    await doTask(id, "audit", "inspector", "robin", { visited: now }, [{ code: "ATTIC", estimate: o.estimate ?? 500000 }]); await ok(act("luis", id, "audited")); if (stage === "approval") return id;
+    const m = (await get(id)).items[0]; await ok(as("priya")("POST", `/items/${m.id}/decide`, { approve: true })); await ok(act("priya", id, "order")); if (stage === "work") return id;
+    await doTask(id, "install", "contractor", "casey", {}); await ok(as("casey")("POST", `/items/${m.id}/complete`, { date: now, finalCost: m.estimate - 1000 })); await ok(act("casey", id, "work_done")); if (stage === "inspection") return id;
+    await doTask(id, "inspection", "inspector", "robin", { visited: now, result: "Pass" }); await ok(act("luis", id, "passed"));
+    return id;
+  };
+  return { db, owner, app, as, partner, applicant, home, file, ok, types, act, get, doTask, caseAt, stop, setToday: (d: string) => { now = d; } };
 }

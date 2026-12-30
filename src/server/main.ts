@@ -15,7 +15,7 @@ const need = (k: string) => env[k] || (() => { console.error(`${k} is not set. S
 
 let api;
 if (env.DATABASE_URL) {
-  pgPkg.types.setTypeParser(1082, (s) => s);
+  pgPkg.types.setTypeParser(1082, (s) => s); pgPkg.types.setTypeParser(20, Number);
   const pool = new pgPkg.Pool({ connectionString: need("DATABASE_URL"), max: 10 });
   const dataKey = need("DATA_KEY");
   const { openId } = await import("./oidc");
